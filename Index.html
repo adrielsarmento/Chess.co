@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Xadrez</title>
+<meta name="claude:search" content="Jogo de xadrez para navegador contra o computador, com dificuldade de 100 a 3000 de Elo aproximado. Permite escolher a cor das peças, desfazer lances e alternar entre dois temas de cores.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark;--bg:#2b2a2e;--panel:#38363c;--l:#eeeed2;--d:#769656;--ac:#a7c97f;--tx:#f1f0ec}
+:root[data-t="azul"]{--bg:#0d1b38;--panel:#172a52;--l:#b9ddfa;--d:#2f5b93;--ac:#8fd0ff;--tx:#eef6ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px "Bricolage Grotesque",system-ui,sans-serif}
+main{display:flex;flex-wrap:wrap;gap:20px;justify-content:center;padding:16px}
+#board{width:min(94vw,82vh,600px);aspect-ratio:1;display:grid;grid-template:repeat(8,1fr)/repeat(8,1fr);position:relative;container-type:inline-size}
+.sq{border:0;padding:0;position:relative;background:var(--l);font:9.6cqw/1 "Segoe UI Symbol","Noto Sans Symbols2",serif;cursor:pointer;min-width:0;min-height:0}
+.dk{background:var(--d)}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 1px 2px #000}
+.b{color:#1d1c20;text-shadow:0 0 1px #fff8}
+.last{box-shadow:inset 0 0 0 99px #f6e65a70}
+.sel{box-shadow:inset 0 0 0 99px #ffd43ba8}
+.chk{box-shadow:inset 0 0 14px 6px #e0443e}
+.dot::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#0005}
+.dot.cap::after{inset:4%;background:none;border:4px solid #0005}
+aside{width:min(94vw,300px);background:var(--panel);padding:18px;border-radius:12px;display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:2rem}
+button.c,select{font:inherit;padding:10px;border-radius:8px;border:2px solid transparent;background:var(--bg);color:var(--tx);cursor:pointer}
+button.c[aria-pressed="true"]{border-color:var(--ac)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+input{width:100%;accent-color:var(--ac)}
+#st{font-weight:700;color:var(--ac);min-height:1.4em}
+#log{max-height:150px;overflow:auto;margin:0;padding-left:2.4em;line-height:1.7}
+#promo{position:absolute;inset:0;background:#000a;display:none;align-items:center;justify-content:center;gap:8px}
+#promo button{width:20%;aspect-ratio:1;font-size:12cqw;background:var(--l);border:0;border-radius:8px}
+:focus-visible{outline:3px solid var(--ac);outline-offset:-3px}
+</style>
+</head>
+<body>
+<main>
+<div id="board"></div>
+<aside>
+<h1>Xadrez</h1>
+<div id="st" aria-live="polite"></div>
+<label>Força do computador: <b id="ev">800</b> Elo<input id="elo" type="range" min="100" max="3000" step="100" value="800"></label>
+<label>Você joga de <select id="side"><option value="1">brancas</option><option value="-1">pretas</option></select></label>
+<div class="row"><button class="c" id="new">Novo jogo</button><button class="c" id="undo">Desfazer</button></div>
+<div class="row"><button class="c th" data-v="verde">Preto e verde</button><button class="c th" data-v="azul">Azul</button></div>
+<ol id="log"></ol>
+</aside>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+const VAL=[0,100,320,330,500,900,0],GL=['','♟','♞','♝','♜','♛','♚'],NM=['','','C','B','T','D','R'],NOME=['','peão','cavalo','bispo','torre','dama','rei'];
+const N=[-33,-31,-18,-14,14,18,31,33],DG=[-17,-15,15,17],OR=[-16,-1,1,16],ALL=DG.concat(OR),MASK={116:12,119:14,112:13,4:3,7:11,0:7};
+let b,turn,castle,ep,half,king,hist,keys,me=1,sel=-1,game=0,busy=false,over=false,legalNow=[];
+
+function reset(){
+  b=Array(128).fill(0);
+  [4,2,3,5,6,3,2,4].forEach((p,f)=>{b[f]=-p;b[16+f]=-1;b[96+f]=1;b[112+f]=p});
+  turn=1;castle=15;ep=-1;half=0;king={1:116,'-1':4};hist=[];keys=[key()];
+}
+const key=()=>b.join('')+turn+castle+ep;
+
+function attacked(s,by){
+  for(const o of [15,17]){const t=s+o*by;if(!(t&136)&&b[t]===by)return true}
+  for(const o of N){const t=s+o;if(!(t&136)&&b[t]===2*by)return true}
+  for(const o of ALL){
+    const diag=DG.includes(o);
+    let t=s+o,n=1;
+    for(;!(t&136);t+=o,n++){
+      const p=b[t]*by;
+      if(b[t]){if(p===5||p===(diag?3:4)||(n===1&&p===6))return true;break}
+    }
+  }
+  return false;
+}
+function gen(caps){
+  const L=[],add=(f,t,fl)=>{
+    const c=fl==='e'?-turn:b[t];
+    if(Math.abs(b[f])===1&&(t<8||t>=112)){for(const p of [5,4,3,2])L.push({f,t,c,p})}
+    else L.push({f,t,c,fl});
+  };
+  for(let s=0;s<120;s++){
+    if(s&136){s+=7;continue}
+    const p=b[s]*turn;if(p<=0)continue;
+    if(p===1){
+      const u=-16*turn,t=s+u;
+      if(!b[t]&&(!caps||t<8||t>=112)){add(s,t);if((s>>4)===(turn>0?6:1)&&!b[t+u]&&!caps)add(s,t+u,'d')}
+      for(const c of [t-1,t+1])if(!(c&136)){if(b[c]*turn<0)add(s,c);else if(c===ep)add(s,c,'e')}
+      continue;
+    }
+    const dirs=p===2?N:p===3?DG:p===4?OR:ALL,slide=p>2&&p<6;
+    for(const o of dirs)for(let t=s+o;!(t&136);t+=o){
+      if(b[t]*turn>0)break;
+      if(b[t]||!caps)add(s,t);
+      if(b[t]||!slide)break;
+    }
+    if(p===6&&!caps&&s===(turn>0?116:4)&&!attacked(s,-turn)){
+      const k=turn>0?1:4;
+      if(castle&k&&b[s+3]===4*turn&&!b[s+1]&&!b[s+2]&&!attacked(s+1,-turn))add(s,s+2,'k');
+      if(castle&(k*2)&&b[s-4]===4*turn&&!b[s-1]&&!b[s-2]&&!b[s-3]&&!attacked(s-1,-turn))add(s,s-2,'k');
+    }
+  }
+  return L;
+}
+function make(m){
+  const u={m,castle,ep,half,pc:b[m.f]},pc=u.pc;
+  half=(m.c||Math.abs(pc)===1)?0:half+1;
+  b[m.t]=m.p?m.p*turn:pc;b[m.f]=0;
+  if(m.fl==='e')b[m.t+16*turn]=0;
+  if(m.fl==='k'){const r=m.t>m.f?m.t+1:m.t-2,d=m.t>m.f?m.t-1:m.t+1;b[d]=b[r];b[r]=0}
+  if(Math.abs(pc)===6)king[turn]=m.t;
+  for(const s of [m.f,m.t])if(s in MASK)castle&=MASK[s];
+  ep=m.fl==='d'?(m.f+m.t)/2:-1;
+  turn=-turn;return u;
+}
+function unmake(u){
+  const m=u.m;turn=-turn;
+  b[m.f]=u.pc;b[m.t]=m.fl==='e'?0:m.c;
+  if(m.fl==='e')b[m.t+16*turn]=m.c;
+  if(m.fl==='k'){const r=m.t>m.f?m.t+1:m.t-2,d=m.t>m.f?m.t-1:m.t+1;b[r]=b[d];b[d]=0}
+  if(Math.abs(u.pc)===6)king[turn]=m.f;
+  castle=u.castle;ep=u.ep;half=u.half;
+}
+const inCheck=()=>attacked(king[turn],-turn);
+const ok=()=>!attacked(king[-turn],turn);
+const legal=()=>gen().filter(m=>{const u=make(m),r=ok();unmake(u);return r});
+
+function evaluate(){
+  let s=0,heavy=0;
+  for(let i=0;i<120;i++)if(!(i&136)){const p=Math.abs(b[i]);if(p>1)heavy+=VAL[p]}
+  const end=heavy<2600;
+  for(let i=0;i<120;i++){
+    if(i&136||!b[i])continue;
+    const p=Math.abs(b[i]),w=b[i]>0,f=i&7,r=w?i>>4:7-(i>>4),c=4-Math.abs(f-3.5)-Math.abs((i>>4)-3.5);
+    let v=VAL[p];
+    if(p===1){const a=6-r;v+=a*a*(end?5:2)+(f===3||f===4?a*7:0)}
+    else if(p===2)v+=c*10;
+    else if(p===3)v+=c*6;
+    else if(p===4)v+=r===1?20:0;
+    else if(p===5)v+=c*2;
+    else v+=end?c*10:(r===7?15:-25)+(r===7&&(f<3||f>5)?30:0);
+    s+=w?v:-v;
+  }
+  return s*turn;
+}
+let stop=0,nodes=0;
+const order=L=>L.sort((x,y)=>score(y)-score(x));
+const score=m=>(m.c?10*VAL[Math.abs(m.c)]-VAL[Math.abs(b[m.f])]/10+1000:0)+(m.p?VAL[m.p]:0);
+
+function search(d,a,z,ply){
+  if((++nodes&1023)===0&&Date.now()>stop)throw 'tempo';
+  const chk=inCheck();
+  if(chk&&ply<8)d++;
+  const q=d<=0;
+  if(q){const e=evaluate();if(e>=z||ply>10)return e;if(e>a)a=e}
+  else if(half>=100)return 0;
+  let any=false;
+  for(const m of order(gen(q))){
+    const u=make(m);
+    if(!ok()){unmake(u);continue}
+    any=true;
+    let v;
+    try{v=-search(d-1,-z,-a,ply+1)}finally{unmake(u)}
+    if(v>=z)return v;
+    if(v>a)a=v;
+  }
+  if(!any&&!q)return chk?ply-100000:0;
+  return a;
+}
+function aiMove(elo){
+  let L=order(legal());
+  if(Math.random()<Math.max(0,(1000-elo)/1400))return L[Math.random()*L.length|0];
+  const maxD=elo<600?1:elo<1200?2:elo<1800?3:elo<2400?4:20;
+  const noise=Math.max(0,(2400-elo)/8),jit=L.map(()=>Math.random()*noise);
+  const items=L.map((m,i)=>({m,j:jit[i]}));
+  stop=Date.now()+(elo<2400?1500:2000+(elo-2400)*5);
+  let best=items[0].m;
+  for(let d=1;d<=maxD;d++){
+    try{
+      let a=-1e9;
+      for(const it of items){
+        const u=make(it.m);
+        try{
+          it.v=keys.includes(key())?0:-search(d-1,-1e9,noise?1e9:-a,1);
+        }finally{unmake(u)}
+        it.s=it.v+it.j;
+        if(it.s>a){a=it.s;it.top=d}
+      }
+      items.sort((x,y)=>(y.top===d)-(x.top===d)||y.s-x.s);
+      items.sort((x,y)=>y.s-x.s||(y.top||0)-(x.top||0));
+      best=items[0].m;
+      if(a>90000)break;
+    }catch(e){if(e!=='tempo')throw e;break}
+  }
+  return best;
+}
+
+const nm=s=>'abcdefgh'[s&7]+(8-(s>>4));
+function play(m){
+  const p=Math.abs(b[m.f]);
+  const txt=m.fl==='k'?(m.t>m.f?'O-O':'O-O-O'):NM[p]+nm(m.f)+(m.c?'x':'-')+nm(m.t)+(m.p?'='+NM[m.p]:'');
+  const u=make(m);u.txt=txt+(inCheck()?'+':'');
+  hist.push(u);keys.push(key());sel=-1;
+}
+function status(){
+  legalNow=legal();over=true;
+  if(!legalNow.length)return inCheck()?(turn===me?'Xeque-mate. O computador venceu.':'Xeque-mate. Você venceu!'):'Empate por afogamento.';
+  if(half>=100)return 'Empate pela regra dos 50 lances.';
+  if(keys.filter(k=>k===key()).length>=3)return 'Empate por repetição.';
+  const rest=b.filter((p,i)=>!(i&136)&&p&&Math.abs(p)!==6).map(Math.abs);
+  if(!rest.length||(rest.length===1&&(rest[0]===2||rest[0]===3)))return 'Empate por material insuficiente.';
+  over=false;
+  return (turn===me?'Sua vez':'Computador pensando…')+(inCheck()?' (xeque)':'');
+}
+function draw(){
+  $('st').textContent=status();
+  const el=$('board'),last=hist.length&&hist[hist.length-1].m;
+  el.innerHTML='';
+  for(let i=0;i<64;i++){
+    const j=me>0?i:63-i,s=(j>>3)*16+(j&7),p=b[s],c=document.createElement('button');
+    let k='sq'+(((j>>3)+j)&1?' dk':'');
+    if(p){k+=p>0?' w':' b';c.textContent=GL[Math.abs(p)]+'\uFE0E'}
+    if(last&&(last.f===s||last.t===s))k+=' last';
+    if(sel===s)k+=' sel';
+    if(p===6*turn&&inCheck())k+=' chk';
+    const mv=sel>=0&&legalNow.find(m=>m.f===sel&&m.t===s);
+    if(mv)k+=' dot'+(mv.c?' cap':'');
+    c.className=k;
+    c.setAttribute('aria-label',nm(s)+(p?' '+NOME[Math.abs(p)]+(p>0?' branco':' preto'):''));
+    c.onclick=()=>click(s);
+    el.appendChild(c);
+  }
+  const pr=document.createElement('div');pr.id='promo';el.appendChild(pr);
+  $('log').innerHTML='';
+  for(let i=0;i<hist.length;i+=2){const li=document.createElement('li');li.textContent=hist[i].txt+'   '+(hist[i+1]?hist[i+1].txt:'');$('log').appendChild(li)}
+  $('log').scrollTop=1e6;
+}
+function click(s){
+  if(busy||over||turn!==me)return;
+  const ms=legalNow.filter(m=>m.f===sel&&m.t===s);
+  if(ms.length>1){
+    const pr=$('promo');pr.style.display='flex';
+    ms.forEach(m=>{const x=document.createElement('button');x.textContent=GL[m.p]+'\uFE0E';x.setAttribute('aria-label',NOME[m.p]);x.className=me>0?'w':'b';x.onclick=e=>{e.stopPropagation();play(m);draw();think()};pr.appendChild(x)});
+  }else if(ms.length){play(ms[0]);draw();think()}
+  else{sel=b[s]*me>0?s:-1;draw()}
+}
+function think(){
+  if(over||turn===me)return;
+  busy=true;const g=game;
+  setTimeout(()=>{if(g!==game)return;const m=aiMove(+$('elo').value);busy=false;play(m);draw()},250);
+}
+function start(){game++;busy=false;sel=-1;me=+$('side').value;reset();draw();think()}
+$('new').onclick=start;
+$('side').onchange=start;
+$('elo').oninput=e=>$('ev').textContent=e.target.value;
+$('undo').onclick=()=>{
+  if(!hist.some((u,i)=>(i%2===0?1:-1)===me))return;
+  game++;busy=false;sel=-1;
+  do{unmake(hist.pop());keys.pop()}while(turn!==me);
+  draw();
+};
+function theme(t){
+  document.documentElement.dataset.t=t;
+  document.querySelectorAll('.th').forEach(x=>x.setAttribute('aria-pressed',x.dataset.v===t));
+  try{localStorage.setItem('tema',t)}catch(e){}
+}
+document.querySelectorAll('.th').forEach(x=>x.onclick=()=>theme(x.dataset.v));
+let t='verde';try{t=localStorage.getItem('tema')||t}catch(e){}
+theme(t);start();
+</script>
+</body>
+</html>
